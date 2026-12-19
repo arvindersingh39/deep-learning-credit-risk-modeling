@@ -1,0 +1,526 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{amssymb}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.25}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\U}{\mathcal{U}}
+\newcommand{\Put}{\mathrm{Put}}
+\newcommand{\preal}{p_{\mathrm{real}}}
+\newcommand{\NN}{\mathrm{NN}}
+
+\newenvironment{modification}[1]{\subsection*{#1}\addcontentsline{toc}{subsection}{#1}}{}
+\newcommand{\baseline}[1]{\noindent\textbf{Baseline.} #1\par\medskip}
+\newcommand{\change}{\noindent\textbf{Change.} }
+
+\title{Realistic parameter sampling for a neural\\Merton (1976) credit-spread surrogate}
+\author{Study design and mathematical specification}
+\date{18 December 2026 (revised after review)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Manzo and Qiao (2021) replace slow credit-spread pricers with neural networks trained on parameters drawn uniformly from a fixed box. This report specifies a variant for the Merton (1976) jump-diffusion model in which parameters are drawn from a structurally realistic, process-based joint distribution, and it lists every mathematical change that this forces on the framework: measure, support, sampling, input and target transforms, labels, activation, evaluation and calibration. It closes with an experimental protocol that compares sampling schemes on surrogate accuracy by regime and on calibration bias.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Introduction}
+
+This report specifies how to replace the uniform parameter sampling of Manzo and Qiao (2021) with a structurally realistic, process-based sampler for the Merton (1976) jump-diffusion credit model, and lists every mathematical change that the replacement forces on the rest of the framework.
+
+Manzo and Qiao (2021) train a neural network to approximate a credit model's pricing function, the map from model parameters to a term structure of credit spreads. The network is trained once on simulated data and then replaces the slow numerical pricer, which makes calibration to market data 100 to 240 times faster.
+
+The training parameters in the paper are drawn uniformly from a fixed box. A network trained by mean squared error is most accurate where its training data is dense, so the sampling distribution decides in which regimes the surrogate is accurate. Uniform sampling spends most of the budget on economically implausible regions: with asset volatility uniform on $[0.001, 2]$, 80\% of draws exceed 40\%, while typical firm asset volatilities lie between 5\% and 40\%.
+
+The proposed framework draws parameters from a joint distribution built from stochastic-process models (a CIR stationary law for variance, a volatility-linked jump intensity), measures accuracy separately in the tails, and adapts input scaling, targets, labels, activation and evaluation to the new distribution. The study is restricted to one model, Merton (1976), so that every change can be checked against an exact series formula.
+
+%======================================================================
+\section{The study}
+
+The study tests whether a realistic, process-based sampling distribution gives a Merton (1976) surrogate that is more accurate in economically relevant regimes, and yields less biased calibrated parameters, than the paper's uniform sampling at the same budget of 50{,}000 parameter sets.
+
+\subsection{Research questions}
+\begin{enumerate}[label=\textbf{RQ\arabic*.}, leftmargin=*]
+  \item \textbf{Where is the surrogate accurate?} How does pricing error, in basis points and in relative terms, vary across regimes of leverage, asset volatility, jump intensity, jump size, maturity and spread level?
+  \item \textbf{Does sampling change where it is accurate?} At equal budget, how does realistic sampling redistribute that error compared with uniform sampling?
+  \item \textbf{Does surrogate error matter for calibration?} When spreads are simulated from known parameters and calibrated through the surrogate, how large is the parameter bias under each scheme, and in which regimes?
+\end{enumerate}
+
+\subsection{Hypotheses}
+\begin{enumerate}[label=\textbf{H\arabic*.}, leftmargin=*]
+  \item Realistic sampling lowers relative error for investment-grade firms (low leverage, low asset volatility, small spreads) compared with uniform sampling.
+  \item Realistic sampling raises error in the sparsely sampled tails of $B$ compared with uniform sampling; the uniform-on-$B$ test set measures the size of that cost.
+  \item Lower surrogate error in the realistic region translates into lower calibration bias there, most visibly in the split between diffusive volatility and jump risk.
+\end{enumerate}
+
+\subsection{Scope}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Model:} Merton (1976) structural model with log-normal jumps, priced under the risk-neutral measure $Q$.
+  \item \textbf{Inputs:} leverage $L$, asset volatility $\sigma_a$, jump intensity $\lambda$, mean log jump size $\mu_J$, jump-size volatility $\sigma_J$. The risk-free rate $r$ and dividend yield $q$ are fixed constants.
+  \item \textbf{Outputs:} credit spreads at maturities 1, 3, 5, 7 and 10 years.
+  \item \textbf{Out of scope:} Heston and other stochastic-volatility models, hidden state variables and the unscented Kalman filter. Merton (1976) has no time-varying state, so none of these apply. The Feller condition is not out of scope: it enters through the CIR stationary law used for asset variance in M1, where it is enforced by a cap.
+  \item \textbf{Leverage range:} $L$ may exceed 1, up to $L_{\max} = 1.5$, so that distressed firms whose face value of debt exceeds asset value are inside the domain.
+  \item \textbf{Notation:} $\varepsilon_\mu$ is the upper bound of $\mu_J$, $\tau$ the truncation quantile, and $\varepsilon_{t,T}$ the pricing noise in Experiment~B.
+\end{itemize}
+
+%======================================================================
+\section{Mathematical requirements}
+
+The modified framework needs a parameter vector with known constraints, a pricing function under $Q$, a sampling density on a bounded support, invertible transforms for inputs and targets, and a surrogate whose error is measured as a function of the parameters.
+
+\subsection{Entities}
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l L l L@{}}
+\toprule
+Symbol & Meaning & Domain & Role \\
+\midrule
+$\theta = (L, \sigma_a, \lambda, \mu_J, \sigma_J)$ & Static model parameters of one firm & $\Theta \subset \R^5$ & Network input \\
+$L = D e^{-rT}/A_0$ & Leverage (face value of debt) & $(0,L_{\max})$, $L_{\max} = 1.5$ & Input \\
+$\sigma_a$ & Diffusive asset volatility, per year & $(0,\infty)$ & Input \\
+$\lambda$ & Jump intensity, jumps per year & $(0,\infty)$ & Input \\
+$\mu_J$ & Mean of log jump size & $(-\infty,-\varepsilon_\mu]$ & Input \\
+$\sigma_J$ & Volatility of log jump size & $(0,\infty)$ & Input \\
+$T \in \{1,3,5,7,10\}$ & Maturity, years & Fixed set & Output index \\
+$f(\theta) \in \R^5$ & Exact spread term structure & $(0,\infty)^5$ & Label \\
+$\NN(\theta) \in (0,\infty)^5$ & Surrogate spread term structure (exponential of the network's log-spread output) & $(0,\infty)^5$ & Approximation of $f$ \\
+$e(\theta) = \NN(\theta) - f(\theta)$ & Pointwise surrogate error & $\R^5$ & Object of study \\
+$B$ & Truncated support of $\theta$ & Bounded box in $\R^5$ & Training and calibration domain \\
+$p(\theta)$ & Sampling density used for training & Density on $B$ & Decides where $\NN$ is accurate \\
+$q(\theta)$ & Density of points the calibrator evaluates & Density on $B$ & Where accuracy is needed \\
+$\eta \in \R^{15}$ & Hyperparameters of the parameter generator, including jump risk premia & Fixed ranges & Shape of $p$ \\
+$P,\ Q$ & Physical and risk-neutral measures & Probability measures & $Q$ for pricing; $P$ only for data sources \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Requirements}
+\begin{enumerate}[label=\textbf{R\arabic*.}, leftmargin=*]
+  \item \textbf{Risk-neutral parameters.} Every sampled $\theta$ is a $Q$-parameter, because labels are prices. Sources measured under $P$ are admissible for $\sigma_a$ only; jump parameters must come from $Q$ sources or be shifted to $Q$.
+  \item \textbf{Constraints by construction.} Positivity of $\sigma_a$, $\lambda$, $\sigma_J$, $\mu_J \le -\varepsilon_\mu$ and $0 < L < L_{\max}$ hold for every draw through the choice of distribution or a reparametrization, never by rejection.
+  \item \textbf{Bounded support.} $B$ is fixed first, from marginal quantiles of a pilot sample, and every sampling density is normalized on $B$: realistic draws are truncated to $B$ at every step of their chain. $B$ is also the calibration domain.
+  \item \textbf{Invertible conditionals.} Given the hyperparameters $\eta$, every conditional distribution has a computable inverse CDF, so that Latin hypercube sampling can be applied to the joint vector $(\eta, \theta)$ through the Rosenblatt transform. The mixture over $\eta$ itself needs no inverse CDF.
+  \item \textbf{Explicit dependence.} The joint density is written as a product of conditionals in a fixed order.
+  \item \textbf{Measured coverage.} The realistic density is small in the tails of $B$, so the error weight $q/p$ seen by the calibrator is not bounded there. Coverage is therefore measured rather than guaranteed: tail accuracy on a separate uniform test set, and a coverage score for every calibrated point.
+  \item \textbf{Well-spread, scheme-invariant inputs.} Network inputs have comparable scale and no heavy concentration in a small part of their range, and the map $\theta \mapsto x$ is the same for every sampling scheme.
+  \item \textbf{Scale-free target.} The loss measures relative, not absolute, spread error.
+  \item \textbf{Accurate labels.} Label error is well below the surrogate error being studied; labels come from an exact formula wherever one exists.
+  \item \textbf{Smooth surrogate.} $\NN$ is continuously differentiable in $\theta$, so that gradients and curvature used in calibration and standard errors exist.
+\end{enumerate}
+
+%======================================================================
+\section{Baseline: the paper's framework for Merton (1976)}
+
+In the paper, parameters are drawn uniformly from a box by Latin hypercube sampling, priced by characteristic function and FFT, min-max scaled, and fitted by a $2\times100$ ReLU network under mean squared error on standardized spreads. Accuracy is reported as one test-set $R^2$ per maturity.
+
+\subsection{Model}
+
+Under $Q$ the firm's asset value follows a jump-diffusion with log-normal jumps:
+\begin{equation}
+\begin{gathered}
+\frac{dA_t}{A_{t^-}} = (r - q - \lambda k)\,dt + \sigma_a\,dW_t + (J-1)\,dN_t,\\
+\ln J \sim \N(\mu_J, \sigma_J^2),
+\qquad k = \E[J-1] = e^{\mu_J + \sigma_J^2/2} - 1 .
+\end{gathered}
+\end{equation}
+$N_t$ is a Poisson process with intensity $\lambda$, independent of $W_t$. The term $\lambda k$ is the compensator that keeps the discounted asset value a martingale. The characteristic function of $\ln A_T$ is available in closed form. The form below is the standard one; the paper's printed version (its Eq.~12) writes the jump law with $-\mu_J$ and does not match it term by term, so this report does not rely on the printed form:
+\begin{equation}
+\varphi_T(u) = \exp\Big\{ iu\big[\ln A_0 + (r - q - \lambda k - \tfrac12\sigma_a^2)T\big] - \tfrac12 \sigma_a^2 u^2 T + \lambda T\big(e^{iu\mu_J - \frac12 \sigma_J^2 u^2} - 1\big) \Big\}.
+\end{equation}
+
+\subsection{Pricing}
+
+The call on the assets with strike $D$ is priced from two in-the-money probabilities obtained by Fourier inversion of $\varphi_T$ (paper Eqs.~20--21). The paper describes these probabilities but computes prices with the Carr--Madan FFT, which returns damped call prices directly rather than $\Pi_1$ and $\Pi_2$:
+\begin{equation}
+c_0 = A_0 e^{-qT}\,\Pi_1 - D e^{-rT}\,\Pi_2, \qquad \Pi_2 = Q(A_T > D).
+\end{equation}
+The default put follows from put--call parity, and the spread from the risky bond price $D e^{-rT} - \Put_0$ (paper Eqs.~8--9):
+\begin{equation}
+\Put_0 = c_0 - A_0 e^{-qT} + D e^{-rT},
+\qquad s(T) = -\frac{1}{T}\ln\!\Big(1 - \frac{\Put_0}{D e^{-rT}}\Big).
+\end{equation}
+The paper also states a fixed-recovery form, $s(T) = -\tfrac1T \ln\big(1 - \mathrm{LGD}\,(1 - \Pi_2)\big)$ with $\mathrm{LGD} = 55\%$ (paper Eq.~2), and does not say which form produced its structural training labels.
+
+\subsection{Sampling}
+
+The paper draws $N = 50{,}000$ parameter vectors from the uniform distribution on the box $B_0$ by Latin hypercube sampling, and prices each at the five maturities, giving 250{,}000 observations:
+\begin{equation}
+\theta \sim \U(B_0), \qquad
+B_0 = \underbrace{[0.01, 0.99]}_{L} \times \underbrace{[0.001, 2]}_{\sigma_a} \times \underbrace{[0.001, 1]}_{\lambda} \times \underbrace{[-2, 0]}_{\mu_J} \times \underbrace{[0.001, 1]}_{\sigma_J}.
+\end{equation}
+The five components are sampled independently. Values of $r$ and $q$ are not reported.
+
+\subsection{Network and training}
+
+Inputs are min-max scaled to $[-1,1]$ (paper Eq.~28) and spreads are standardized with their sample mean and standard deviation:
+\begin{equation}
+x_j = \frac{2(\theta_j - \theta_j^{\min})}{\theta_j^{\max} - \theta_j^{\min}} - 1,
+\qquad \tilde y(T) = \frac{s(T) - m_T}{d_T}.
+\end{equation}
+The network has two hidden layers of 100 units with ReLU activation and a linear output of dimension 5:
+\begin{equation}
+\NN(x) = W_3\,\mathrm{ReLU}\big(W_2\,\mathrm{ReLU}(W_1 x + b_1) + b_2\big) + b_3 .
+\end{equation}
+Training minimizes mean squared error with Adam, batch size 1{,}024, 500 epochs, on a random 95\% training split. Because the training points are draws from $\U(B_0)$, the empirical loss estimates the expected squared error under that distribution:
+\begin{equation}
+\min_{W,b}\; \frac{1}{N}\sum_{i=1}^{N} \big\lVert \NN(x_i) - \tilde y_i \big\rVert^2 \;\approx\; \min_{W,b}\; \E_{\theta \sim \U(B_0)} \big\lVert \tilde e(\theta) \big\rVert^2 .
+\end{equation}
+
+\subsection{Evaluation and calibration}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Evaluation:} one $R^2$ per maturity on the 5\% test split, all above 0.9999 for Merton (1976).
+  \item \textbf{Calibration:} none. The paper calibrates only stochastic-volatility and stochastic-intensity models and skips static models such as Merton (1976) (paper footnote 14).
+\end{itemize}
+
+%======================================================================
+\section{Proposed framework}
+
+The pricing model is unchanged. Nine modifications replace the uniform sampler with a process-based joint distribution and adapt every downstream step to it. Each subsection states the baseline, the change and the mathematics of the new version.
+
+%----------------------------------------------------------------------
+\begin{modification}{M1. Process-based joint parameter distribution}
+\baseline{$\theta \sim \U(B_0)$, components independent.}
+
+\change Parameters are generated in a fixed order, each conditional on the earlier ones, with shapes taken from stochastic-process models. Only the marginal shapes and the links between parameters carry over from the processes. Time-series properties such as clustering and mean reversion do not, because Merton (1976) parameters are constants.
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Leverage.} A Beta law scaled to $(0, L_{\max})$: $L = L_{\max} X$ with $X \sim \mathrm{Beta}(a_L, b_L)$. Most mass sits at moderate leverage, with a thin tail above $L = 1$.
+  \item \textbf{Asset variance.} $v = \sigma_a^2$ is drawn from the stationary law of a CIR process, whose long-run mean falls with leverage (high-leverage firms have lower asset volatility):
+  \begin{equation}
+  \begin{gathered}
+  dv_t = \kappa_v(\bar\theta_v(L) - v_t)\,dt + \xi_v\sqrt{v_t}\,dW_t
+  \;\Rightarrow\;
+  v \mid L \sim \mathrm{Gamma}\Big(\tfrac{2\kappa_v\bar\theta_v(L)}{\xi_v^2},\ \tfrac{\xi_v^2}{2\kappa_v}\Big),\\
+  \bar\theta_v(L) = \bar\theta_0\, e^{-\gamma L},\quad \gamma \ge 0,
+  \end{gathered}
+  \end{equation}
+  where the Gamma law is written as (shape, scale), with mean $\bar\theta_v(L)$.
+
+  \emph{Feller cap.} The shape $2\kappa_v\bar\theta_v(L)/\xi_v^2$ is below 1 exactly when the Feller condition $2\kappa_v\bar\theta_v(L) \ge \xi_v^2$ fails, and the density of $v \mid L$ then diverges at $0^+$. The vol-of-vol is therefore capped per draw, $\xi_v \leftarrow \min\big(\xi_v, \sqrt{2\kappa_v\bar\theta_v(L)}\big)$, so the shape is at least 1.
+  \item \textbf{Asset volatility.} $\sigma_a = \sqrt{v}$.
+  \item \textbf{Jump intensity.} A volatility-linked component plus an independent component, the same structure as the paper's Eq.~14, scaled to $Q$ by the premium of M2:
+  \begin{equation}
+  \lambda = (1+\pi_\lambda)(\alpha\, v + z), \qquad z \sim \mathrm{Gamma}(k_z, s_z),\quad \alpha \ge 0.
+  \end{equation}
+  \item \textbf{Jump size.} The mean log jump is negative and is drawn independently of $\lambda$. The jump-size volatility is log-normal:
+  \begin{equation}
+  \mu_J = \mu_J^P + \pi_\mu,\quad \mu_J^P \sim \N^{\le -\varepsilon_\mu}\big(-m_0,\ s_\mu^2\big),
+  \qquad \ln\sigma_J \sim \N(m_\sigma, s_\sigma^2),
+  \end{equation}
+  where $\N^{\le -\varepsilon_\mu}$ denotes a normal law truncated to $(-\infty, -\varepsilon_\mu]$, with $\varepsilon_\mu = 0.01$.
+
+  \emph{Decision: no link between jump size and jump frequency ($\delta = 0$).} An earlier draft used $\mu_J \mid \lambda \sim \N^{\le -\varepsilon_\mu}(-m_0\lambda^{-\delta}, s_\mu^2)$, so that jumps grow larger as they become rarer. That link was dropped. The negative correlation between $\lambda$ and $\mu_J$ reported in option-implied fits comes from weak identification, since prices pin down mainly the expected jump loss $\lambda\,|\mu_J|$; it is not an economic property of firms. The power law also makes $\mu_J$ diverge as $\lambda \to 0$. A link with $\delta > 0$ may be run only as a sensitivity check.
+\end{enumerate}
+
+By the chain rule and the change of variables $\sigma_a = \sqrt v$, the joint density for fixed hyperparameters $\eta$ is
+\begin{equation}
+\preal(\theta \mid \eta) = p_L(L)\cdot 2\sigma_a\, p_v(\sigma_a^2 \mid L)\cdot \frac{1}{1+\pi_\lambda}\,p_z\!\Big(\frac{\lambda}{1+\pi_\lambda} - \alpha\sigma_a^2\Big)\cdot p_\mu(\mu_J)\cdot p_{\sigma_J}(\sigma_J).
+\end{equation}
+The factor $2\sigma_a$ is the Jacobian of $v = \sigma_a^2$. The construction implies $\lambda \ge (1+\pi_\lambda)\alpha\sigma_a^2$: every firm has at least the volatility-linked jump intensity. For a fixed $\eta$ the density is zero in the wedge below that line; the mixture over $\eta$, which includes $\alpha$ near 0, covers it. Low-volatility firms still receive jumps through $z$, which matters because jumps are what produce short-maturity spreads for safe firms.
+
+\medskip\noindent\textbf{Hyperparameters.} $\eta = (a_L, b_L, \kappa_v, \bar\theta_0, \gamma, \xi_v, \alpha, k_z, s_z, m_0, s_\mu, m_\sigma, s_\sigma, \pi_\lambda, \pi_\mu)$, 15 components, is drawn per sample from fixed ranges, so the final distribution is a mixture over $\eta$:
+\begin{equation}
+\preal(\theta) = \int \preal(\theta \mid \eta)\, p(\eta)\, d\eta .
+\end{equation}
+This widens the distribution and reduces dependence on any single literature estimate.
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M2. Risk-neutral measure for the generator}
+\baseline{Not addressed; the box is wide enough to contain $Q$ values.}
+
+\change The ranges of $\eta$ are set on the $Q$ scale. Diffusive volatility is invariant under the change of measure (Girsanov), so $P$-measure estimates of $\sigma_a$, such as de-levered equity volatility, can be used directly. Jump parameters from $P$ sources are shifted by premia before use:
+\begin{equation}
+\sigma_a^{Q} = \sigma_a^{P}, \qquad
+\lambda^{Q} = (1+\pi_\lambda)\,\lambda^{P},\ \pi_\lambda \ge 0, \qquad
+\mu_J^{Q} = \mu_J^{P} + \pi_\mu,\ \pi_\mu \le 0.
+\end{equation}
+Preferred sources for jump parameters are option-implied jump-diffusion estimates, which are already under $Q$. The jump-size volatility is taken as invariant, $\sigma_J^Q = \sigma_J^P$: a separate premium on $\sigma_J$ is weakly identified next to $\pi_\mu$ and is left out.
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M3. Truncation and stratified sampling}
+\baseline{Latin hypercube sampling of independent uniforms on $B_0$.}
+
+\change The box is fixed first, then every draw is constrained to it.
+
+\emph{Step 1, the box.} From an untruncated pilot sample of $10^6$ draws of $\preal$,
+\begin{equation}
+B = \prod_j \big[\, q_j(\tau),\ q_j(1-\tau) \,\big] \cap B_0', \qquad \tau = 0.001,
+\end{equation}
+where $q_j$ is the marginal quantile of component $j$ and $B_0'$ is the Sampling~1 box of Experiment~A. One bound is fixed rather than estimated: the upper bound of $L$ is $L_{\max} - 0.005$, so that distressed firms up to $L_{\max}$ stay inside the domain while $\mathrm{logit}(L/L_{\max})$ stays finite.
+
+\emph{Step 2, the sampler.} A Latin hypercube sample $u \in [0,1]^{20}$ covers the joint vector $(\eta, \theta)$: 15 coordinates map linearly onto the $\eta$ ranges, and 5 map to $\theta$ through inverse CDFs truncated to $B$, applied in the order of M1 (the Rosenblatt transform):
+\begin{equation}
+F_{[a,b]}^{-1}(u) = F^{-1}\big(F(a) + u\,[F(b) - F(a)]\big).
+\end{equation}
+Each step's bounds $[a,b]$ are chosen so that the \emph{final} parameter lands in $B$:
+\begin{equation}
+\begin{gathered}
+X \in \big[\tfrac{L_{\mathrm{lo}}}{L_{\max}},\ \tfrac{L_{\mathrm{hi}}}{L_{\max}}\big], \qquad
+v \in \Big[\sigma_{\mathrm{lo}}^2,\ \min\Big(\sigma_{\mathrm{hi}}^2,\ \frac{\lambda_{\mathrm{hi}}}{(1+\pi_\lambda)\alpha}\Big)\Big],\\
+z \in \Big[\max\Big(0, \frac{\lambda_{\mathrm{lo}}}{1+\pi_\lambda} - \alpha v\Big),\ \frac{\lambda_{\mathrm{hi}}}{1+\pi_\lambda} - \alpha v\Big], \qquad
+\mu_J^P \in \big[\mu_{\mathrm{lo}} - \pi_\mu,\ \min(\mu_{\mathrm{hi}} - \pi_\mu,\ -\varepsilon_\mu)\big].
+\end{gathered}
+\end{equation}
+The cap on $v$ guarantees a non-empty interval for $z$ even when $\alpha v$ is large; without it the conditional support of $\lambda$ could lie entirely above $\lambda_{\mathrm{hi}}$. No draw is rejected and every draw lies in $B$.
+
+\emph{What is and is not exact.} The $\eta$ coordinates are exactly stratified. Because $(a_L, b_L)$ vary across draws, $L$ is well spread but \emph{not} exactly stratified in its marginal, and the same holds for later links. Truncating each conditional separately approximates, but does not equal, conditioning the joint law on $B$; the gap is checked against the pilot sample restricted to $B$.
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M4. Uniform reference law on $B$}
+\baseline{Not needed: training, testing and scaling all use the uniform law on $B_0$.}
+
+\change The training density is $\preal$ alone, normalized on $B$ (M3). A second law on $B$ serves as a fixed reference, never as training data: $\U_B$, uniform in the transformed coordinates $g$ of M5 on the box $g(B)$. In natural coordinates its density is proportional to the Jacobian of $g$:
+\begin{equation}
+\U_B(\theta) = \frac{\lvert \det \partial g/\partial\theta \rvert}{\mathrm{vol}\, g(B)}
+= \frac{1}{\mathrm{vol}\, g(B)}\cdot\frac{L_{\max}}{L(L_{\max} - L)\,\sigma_a\,\lambda\,\lvert\mu_J\rvert\,\sigma_J},
+\qquad \theta \in B .
+\end{equation}
+It has two uses: it generates the tail test set of M9, and its moments fix the input standardization of M5.
+
+The tail test set matters because the error at the points the calibrator visits, with density $q$, is the training error reweighted by $q/p$:
+\begin{equation}
+\E_{q}\big[\lVert e\rVert^2\big] = \E_{p}\Big[\lVert e\rVert^2\,\frac{q(\theta)}{p(\theta)}\Big].
+\end{equation}
+Where $\preal$ is small and the calibrator still searches, this weight is large, and only a test set that is dense there reveals the error.
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M5. Input transform}
+\baseline{Min-max scaling (paper Eq.~28). With skewed inputs this packs most samples into a small part of $[-1,1]$.}
+
+\change Each parameter is mapped to an unbounded scale and standardized with \emph{fixed} moments, those of $\U_B$, which are known in closed form:
+\begin{equation}
+\begin{gathered}
+g(\theta) = \big(\operatorname{logit}(L/L_{\max}),\ \ln\sigma_a,\ \ln\lambda,\ \ln(-\mu_J),\ \ln\sigma_J\big),
+\qquad x = \frac{g(\theta) - m_g}{s_g},\\
+m_g = \frac{g_{\mathrm{lo}} + g_{\mathrm{hi}}}{2},\qquad s_g = \frac{g_{\mathrm{hi}} - g_{\mathrm{lo}}}{\sqrt{12}},
+\end{gathered}
+\end{equation}
+where $[g_{\mathrm{lo}}, g_{\mathrm{hi}}]$ is the image of $B$ under $g$, component by component. Because $(m_g, s_g)$ do not depend on the training set, the map $\theta \mapsto x$ is identical for every scheme, and distances in $x$ (M9 coverage) are comparable across schemes. Every argument of a logarithm is bounded away from zero on $B$; Sampling~1 draws $\mu_J \le -\varepsilon_\mu$ for the same reason (Experiment~A).
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M6. Log-spread target}
+\baseline{Standardized raw spreads; the squared loss is dominated by large spreads.}
+
+\change The target is the log spread with a smooth floor $s_{\min} = 10^{-6}$ (0.01\,bp), standardized with \emph{one} mean and scale shared by all maturities:
+\begin{equation}
+y(T) = \frac{\ln\big(s(T) + s_{\min}\big) - m}{d},
+\qquad
+\ln \NN - \ln f \approx \frac{\NN - f}{f} \quad (f \gg s_{\min}).
+\end{equation}
+Squared error in log spreads is approximately squared relative error, so a 5\,bp miss on a 20\,bp spread weighs as much as a 500\,bp miss on a 2{,}000\,bp spread. The additive floor is differentiable everywhere, unlike $\max(s, s_{\min})$. A single scale $d$ keeps the weight of every maturity equal; maturity-specific scales $d_T$ would weight maturity $T$ by $1/d_T^2$ and down-weight the 1-year spreads, whose log values spread over the most orders of magnitude and which identify jump risk.
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M7. Labels and conventions}
+\baseline{FFT pricing at unreported precision; put from put--call parity; recovery convention not stated; $r$ and $q$ not reported.}
+
+\change
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Rates.} $r = q = 0$, as in the paper's own calibration. Leverage then equals $D/A_0$ at every maturity.
+  \item \textbf{Labels from the exact series.} Merton (1976) has an exact price: a Poisson-weighted sum of Black--Scholes puts. Every term is positive, so there is no cancellation for safe firms, and truncating the sum once the Poisson tail mass is below $10^{-16}$ gives machine precision in a few dozen terms. All training and test labels are computed this way:
+  \begin{equation}
+  \Put_0 = \sum_{n=0}^{\infty} \frac{e^{-\lambda' T}(\lambda' T)^n}{n!}\, P_{BS}(A_0, D, T, r_n, \sigma_n),
+  \end{equation}
+  \begin{equation*}
+  \lambda' = \lambda(1+k),\qquad
+  \sigma_n^2 = \sigma_a^2 + \frac{n\sigma_J^2}{T},\qquad
+  r_n = r - \lambda k + \frac{n\ln(1+k)}{T}.
+  \end{equation*}
+  \item \textbf{Fourier pricing as a cross-check.} The characteristic-function route of the paper (Carr--Madan FFT, grid of at least $2^{16}$ points) is implemented and validated against the series on a 10{,}000-point pilot set, with a maximum relative error of $10^{-4}$ on spreads of at least 1\,bp. It is not used for labels: Carr--Madan returns call prices, and recovering the put by parity subtracts two nearly equal numbers for safe firms. If the probabilities are inverted directly, the put is taken from the default-side probabilities,
+  \begin{equation}
+  \Put_0 = D e^{-rT}\,(1 - \Pi_2) - A_0 e^{-qT}\,(1 - \Pi_1),
+  \end{equation}
+  which still loses relative precision when $1 - \Pi_2$ is tiny.
+  \item \textbf{Recovery.} Endogenous recovery through the put (paper Eqs.~8--9) is the default, for consistency with the structural model. The fixed-LGD form of paper Eq.~2 is a variant.
+\end{itemize}
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M8. Smooth activation}
+\baseline{ReLU. The network is piecewise linear in $\theta$, so its second derivatives are zero almost everywhere and its gradient jumps.}
+
+\change SiLU activation, which is infinitely differentiable, keeping the $2\times100$ architecture for comparability, with a $3\times100$ variant:
+\begin{equation}
+\mathrm{SiLU}(x) = \frac{x}{1 + e^{-x}} .
+\end{equation}
+Training otherwise follows the paper: Adam, batch size 1{,}024, up to 500 epochs, with early stopping on a validation split of 5\% of the training set (2{,}500 points), patience 25 epochs, keeping the weights with the lowest validation loss.
+\end{modification}
+
+%----------------------------------------------------------------------
+\begin{modification}{M9. Regime-resolved evaluation}
+\baseline{One test-set $R^2$ per maturity.}
+
+\change Errors are reported per maturity, in basis points and in relative terms, as median, 95th percentile and maximum, on two test sets of 10{,}000 points: one drawn from $\preal$ and one from $\U_B$. Absolute error is reported everywhere; relative error only where $f_T(\theta) \ge 1$\,bp, because below that the label is dominated by the floor $s_{\min}$ and relative error is meaningless.
+\begin{equation}
+\mathrm{abs}(\theta, T) = 10^4\,\lvert \NN_T(\theta) - f_T(\theta)\rvert \ \text{(bp)},
+\qquad
+\mathrm{rel}(\theta, T) = \frac{\lvert \NN_T(\theta) - f_T(\theta)\rvert}{f_T(\theta)} .
+\end{equation}
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Regime axis & Bins \\
+\midrule
+Leverage $L$ & $<0.3$ \ $\cdot$\ 0.3--0.6 \ $\cdot$\ 0.6--0.8 \ $\cdot$\ 0.8--1 \ $\cdot$\ $>1$ \\
+Asset volatility $\sigma_a$ & $<15\%$ \ $\cdot$\ 15--30\% \ $\cdot$\ $>30\%$ \\
+Jump intensity $\lambda$ (per year) & $<0.05$ \ $\cdot$\ 0.05--0.2 \ $\cdot$\ $>0.2$ \\
+Mean log jump $\mu_J$ & $>-0.1$ \ $\cdot$\ $-0.3$ to $-0.1$ \ $\cdot$\ $-0.6$ to $-0.3$ \ $\cdot$\ $<-0.6$ \\
+Jump-size volatility $\sigma_J$ & $<0.1$ \ $\cdot$\ 0.1--0.3 \ $\cdot$\ $>0.3$ \\
+5-year spread & $<100$\,bp \ $\cdot$\ 100--500\,bp \ $\cdot$\ 500--1{,}000\,bp \ $\cdot$\ $>1{,}000$\,bp \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A coverage score accompanies every calibrated point: the distance, in the fixed input metric $x$ of M5, from the point to its 20th-nearest training sample, compared with the same distance on the test sets. The upper asset-volatility bin is $>30\%$ because the box $B$ ends near $\sigma_a = 0.53$.
+\end{modification}
+
+%======================================================================
+\section{Baseline and proposed framework side by side}
+
+The model, maturities, sample budget and network size stay the same; sampling, transforms, labels, activation and evaluation change.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l L L l@{}}
+\toprule
+Component & Baseline (Manzo and Qiao, 2021) & Proposed & Ref. \\
+\midrule
+Pricing model & Merton (1976) under $Q$ & Unchanged & --- \\
+Maturities & 1, 3, 5, 7, 10 years & Unchanged & --- \\
+Sample budget & 50{,}000 parameter sets & Unchanged & --- \\
+Parameter distribution & Uniform on $B_0$, independent & Process-based chain $L \to \sigma_a \to \lambda$, with $(\mu_J, \sigma_J)$ independent, mixed over $\eta$ & M1 \\
+Measure of sources & Not addressed & $Q$ scale; $\sigma_a$ from $P$ allowed, jump parameters shifted by premia & M2 \\
+Support & Fixed box $B_0$ & Box $B$ from marginal quantiles, $L$ up to $L_{\max} = 1.5$ & M3 \\
+Sampler & LHS on uniforms & LHS on $(\eta, \theta)$, truncated Rosenblatt transform onto $B$ & M3 \\
+Tail check & Implicit in uniform & Separate test set from $\U_B$, coverage score & M4 \\
+Input scaling & Min-max to $[-1,1]$ & logit / log, standardized with fixed moments of $\U_B$ & M5 \\
+Target & Standardized spread & Log spread, smooth floor 0.01\,bp, one scale for all maturities & M6 \\
+$r$, $q$ & Not reported & $r = q = 0$ & M7 \\
+Put & Put--call parity & Direct from $\Pi_1$, $\Pi_2$ & M7 \\
+Labels & FFT, precision not reported & Exact Merton series; FFT as a cross-check & M7 \\
+Recovery & Not stated & Endogenous (put-based) & M7 \\
+Activation & ReLU & SiLU & M8 \\
+Architecture & $2\times100$ & $2\times100$, plus $3\times100$ variant & M8 \\
+Accuracy metric & $R^2$ per maturity & bp and relative error ($f \ge 1$\,bp) by regime incl.\ jump size, two test sets & M9 \\
+Calibration & None for Merton (1976) & Parameter-recovery experiment & Sec.~\ref{sec:protocol} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%======================================================================
+\section{Experimental and calibration protocol}\label{sec:protocol}
+
+Two experiments answer the research questions: an accuracy comparison of uniform and realistic sampling at equal budget, and a parameter-recovery test that calibrates simulated spread panels through each surrogate and through the exact pricer.
+
+\subsection{Experiment A: surrogate accuracy by regime}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+Scheme & Training density & Purpose \\
+\midrule
+Sampling 1 & Uniform on $B_0'$ & Uniform baseline (the paper's scheme) \\
+Sampling 2 & $\preal$ on $B$ & Realistic sampling (proposed) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+$B_0' = [0.01, L_{\max}] \times [0.001, 2] \times [0.001, 1] \times [-2, -\varepsilon_\mu] \times [0.001, 1]$ is the paper's box with leverage extended to $L_{\max}$, so that Sampling~1 covers the same leverage range as Sampling~2, and with $\mu_J$ kept away from 0 so that $\ln(-\mu_J)$ is finite. Both use $N = 50{,}000$, the same network and training settings (M5--M8), and three random seeds, so the comparison isolates the effect of sampling. Results are the M9 error tables on both test sets. H1 and H2 are judged on the relative error in the investment-grade bins and in the tail bins.
+
+\subsection{Experiment B: parameter recovery}
+
+\paragraph{Simulated data.} $K = 250$ true parameter vectors: 200 drawn from $\preal$, stratified across the M9 regimes, and 50 drawn from the tails of $\U_B$. For each, a weekly panel of 600 weeks is simulated with a leverage path that follows an AR(1) in $\ell_t = \mathrm{logit}(L_t/L_{\max})$, reflected at the bounds of $g(B)$ so that every $L_t$ stays in $B$:
+\begin{equation}
+\ell_t = \bar\ell + \phi\,(\ell_{t-1} - \bar\ell) + \nu_t,\qquad \nu_t \sim \N(0, s_\nu^2),\qquad \phi = 0.98,\quad s_\nu = 0.05,\quad \bar\ell = \ell_0 ,
+\end{equation}
+with $\ell_0$ the drawn leverage. Observed log spreads equal exact log spreads plus Gaussian noise:
+\begin{equation}
+\ln s^{\mathrm{obs}}_t(T) = \ln f_T(L_t, \Theta) + \varepsilon_{t,T}, \qquad \varepsilon_{t,T} \sim \N(0, \sigma_\varepsilon^2),\quad \sigma_\varepsilon = 0.05 .
+\end{equation}
+
+\paragraph{Estimator.} Panel maximum likelihood with static $\Theta = (\sigma_a, \lambda, \mu_J, \sigma_J)$, observed leverage $L_t$, and the noise level $\sigma_\varepsilon$ estimated jointly. The surrogate $\NN$ replaces $f$:
+\begin{equation}
+(\hat\Theta, \hat\sigma_\varepsilon) = \arg\max_{\Theta \in B_\Theta,\ \sigma_\varepsilon > 0}\ \sum_{t=1}^{600} \sum_{T} \Big[ -\ln\sigma_\varepsilon - \frac{1}{2}\Big(\frac{\ln s^{\mathrm{obs}}_t(T) - \ln \NN_T(L_t, \Theta)}{\sigma_\varepsilon}\Big)^2 \Big],
+\end{equation}
+where $B_\Theta \subset \R^4$ is the projection of $B$ onto the four static parameters. For fixed $\Theta$ the optimal noise level is the residual RMSE, so $\sigma_\varepsilon$ can be profiled out. A per-date variant fits all five parameters to each week's five spreads separately. It is exactly identified at best and is reported only as a contrast.
+
+\paragraph{Optimizer safeguards.}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Bounded search.} L-BFGS-B directly on $g(\Theta)$ with box constraints $g(B_\Theta)$, so no step leaves the training support and a fit can end exactly on a bound (a sigmoid map would never reach the bound and has vanishing gradients near it).
+  \item \textbf{Gradients and starts.} Autodiff gradients, 20 Latin hypercube starting points.
+  \item \textbf{Re-price check.} The exact pricer is evaluated at $\hat\Theta$. With
+  \[
+  \mathrm{RMSE}(h) = \Big(\tfrac{1}{5 \cdot 600}\textstyle\sum_{t,T}\big(\ln s^{\mathrm{obs}}_t(T) - \ln h_T(L_t, \hat\Theta)\big)^2\Big)^{1/2},
+  \]
+  a fit with $\mathrm{RMSE}(f) > 1.2\,\mathrm{RMSE}(\NN)$ is flagged as exploiting surrogate error.
+  \item \textbf{Error budget.} The 95th-percentile relative surrogate error in the realistic region must stay below $\sigma_\varepsilon/5 = 1\%$.
+  \item \textbf{Standard errors.} The surrogate error makes the likelihood misspecified, and the residuals are correlated over time (through the persistent $L_t$) and across maturities, so the information-matrix equality fails and the outer-product (BHHH) estimator is not valid. A sandwich estimator with a Newey--West long-run variance is used instead:
+  \begin{equation}
+  \widehat{\mathrm{Var}}(\hat\Theta) = H^{-1}\,\hat S\,H^{-1},
+  \qquad
+  \hat S = \hat\Gamma_0 + \sum_{l=1}^{m}\Big(1 - \frac{l}{m+1}\Big)\big(\hat\Gamma_l + \hat\Gamma_l^{\top}\big),
+  \qquad
+  \hat\Gamma_l = \sum_{t=l+1}^{600} \hat g_t\, \hat g_{t-l}^{\top},
+  \end{equation}
+  where $\hat g_t = \nabla_\Theta \ell_t(\hat\Theta)$ is the score of week $t$ (summed over maturities), $H = \nabla^2_\Theta \sum_t \ell_t(\hat\Theta)$ is the Hessian by autodiff, and $m = \lfloor 4(600/100)^{2/9} \rfloor = 5$ lags. The Hessian is why the smooth activation of M8 is needed.
+  \item \textbf{Identification.} The condition number of $H$ and the profile likelihood over $(\sigma_a, \lambda)$ measure the trade-off between diffusive and jump risk.
+\end{itemize}
+
+\paragraph{Metrics.} Bias and RMSE of each parameter in the transformed coordinates $g(\theta)$, by regime; coverage of the nominal 95\% confidence intervals from the sandwich standard errors; share of fits ending on a bound of $B_\Theta$ (within $10^{-6}$ in $g$-coordinates); share flagged by the re-price check; the same statistics for the exact pricer as the reference. H3 is judged on the gap to the exact-pricer reference.
+
+\subsection{Open decisions}
+\begin{itemize}[label=$\square$, leftmargin=*]
+  \item Calibration setting: panel with observed leverage (proposed) or per-date fits.
+  \item Ranges of the hyperparameters $\eta$, compiled from published $Q$-measure estimates and de-levered equity volatilities.
+  \item Recovery convention: endogenous (proposed) or fixed LGD of 55\%.
+  \item Pricing-noise level $\sigma_\varepsilon$ for the simulated panels: 0.05 proposed.
+  \item AR(1) leverage parameters: $\phi = 0.98$, $s_\nu = 0.05$ proposed.
+  \item[$\boxtimes$] Jump-size link: decided, $\delta = 0$ ($\mu_J$ independent of $\lambda$); $\delta > 0$ only as a sensitivity check.
+  \item[$\boxtimes$] Leverage range: decided, $L \in (0, L_{\max})$ with $L_{\max} = 1.5$.
+  \item[$\boxtimes$] Labels: decided, exact Merton series; Fourier pricing as cross-check only.
+\end{itemize}
+
+%======================================================================
+\section*{References}
+\addcontentsline{toc}{section}{References}
+
+\noindent\small The first entry is the paper this study modifies; the rest are cited from memory and have not been checked against their sources.
+
+\begin{itemize}[label={}, leftmargin=1.5em, itemindent=-1.5em]
+  \item Manzo, G., and X. Qiao. 2021. ``Deep Learning Credit Risk Modeling.'' \emph{The Journal of Fixed Income}, Fall 2021, 101--127.
+  \item Carr, P., and D. Madan. 1999. ``Option Valuation Using the Fast Fourier Transform.'' \emph{Journal of Computational Finance} 2 (4): 61--73.
+  \item Cox, J.~C., J.~E. Ingersoll, and S.~A. Ross. 1985. ``A Theory of the Term Structure of Interest Rates.'' \emph{Econometrica} 53 (2): 385--407.
+  \item Du, D., R. Elkamhi, and J. Ericsson. 2019. ``Time-Varying Asset Volatility and the Credit Spread Puzzle.'' \emph{The Journal of Finance} 74 (4): 1841--1885.
+  \item Horvath, B., A. Muguruza, and M. Tomas. 2019. ``Deep Learning Volatility.'' SSRN 3322085.
+  \item Huang, J.-Z., Z. Shi, and H. Zhou. 2020. ``Specification Analysis of Structural Credit Risk Models.'' \emph{Review of Finance} 24 (1): 45--98.
+  \item Iman, R.~L., and W.~J. Conover. 1982. ``A Distribution-Free Approach to Inducing Rank Correlation Among Input Variables.'' \emph{Communications in Statistics -- Simulation and Computation} 11 (3): 311--334.
+  \item Liu, S., C.~W. Oosterlee, and S.~M. Bohte. 2019. ``Pricing Options and Computing Implied Volatilities Using Neural Networks.'' \emph{Risks} 7 (1): 16.
+  \item McKay, M.~D., R.~J. Beckman, and W.~J. Conover. 1979. ``A Comparison of Three Methods for Selecting Values of Input Variables in the Analysis of Output from a Computer Code.'' \emph{Technometrics} 21 (2): 239--245.
+  \item Merton, R.~C. 1974. ``On the Pricing of Corporate Debt: The Risk Structure of Interest Rates.'' \emph{The Journal of Finance} 29 (2): 449--470.
+  \item Merton, R.~C. 1976. ``Option Pricing When Underlying Stock Returns Are Discontinuous.'' \emph{Journal of Financial Economics} 3: 125--144.
+  \item Rosenblatt, M. 1952. ``Remarks on a Multivariate Transformation.'' \emph{The Annals of Mathematical Statistics} 23 (3): 470--472.
+\end{itemize}
+
+\end{document}

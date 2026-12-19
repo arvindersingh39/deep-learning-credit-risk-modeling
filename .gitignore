@@ -1,0 +1,22 @@
+# Environment
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+
+# Generated data: rebuilt by running the notebooks in order (about 15 minutes).
+# box.json is kept because the shared code in src/crm reads it.
+data/*
+!data/samples/
+data/samples/*
+!data/samples/box.json
+
+# Figures are kept as PNG (rendered in the README and notebooks); PDFs are regenerated
+figures/**/*.pdf
+
+# LaTeX build files
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
