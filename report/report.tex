@@ -25,15 +25,15 @@
 \newcommand{\change}{\noindent\textbf{Change.} }
 
 \title{Realistic parameter sampling for a neural\\Merton (1976) credit-spread surrogate}
-\author{Study design and mathematical specification}
-\date{18 December 2026 (revised after review)}
+\author{Study design, mathematical specification and results}
+\date{19 December 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
 \noindent
-Manzo and Qiao (2021) replace slow credit-spread pricers with neural networks trained on parameters drawn uniformly from a fixed box. This report specifies a variant for the Merton (1976) jump-diffusion model in which parameters are drawn from a structurally realistic, process-based joint distribution, and it lists every mathematical change that this forces on the framework: measure, support, sampling, input and target transforms, labels, activation, evaluation and calibration. It closes with an experimental protocol that compares sampling schemes on surrogate accuracy by regime and on calibration bias.
+Manzo and Qiao (2021) replace slow credit-spread pricers with neural networks trained on parameters drawn uniformly from a fixed box. This report specifies a variant for the Merton (1976) jump-diffusion model in which parameters are drawn from a structurally realistic, process-based joint distribution, and it lists every mathematical change that this forces on the framework: measure, support, sampling, input and target transforms, labels, activation, evaluation and calibration. Under identical networks, training and budget, realistic sampling lowers the median relative pricing error on realistic firms from 2.7\% to 0.8\% and the 95th percentile from 18\% to 4.9\%, at the cost of larger errors in the extreme corners of the parameter space. A parameter-recovery experiment for calibration is specified for future work.
 \end{abstract}
 
 \tableofcontents
@@ -49,6 +49,8 @@ The training parameters in the paper are drawn uniformly from a fixed box. A net
 
 The proposed framework draws parameters from a joint distribution built from stochastic-process models (a CIR stationary law for variance, a volatility-linked jump intensity), measures accuracy separately in the tails, and adapts input scaling, targets, labels, activation and evaluation to the new distribution. The study is restricted to one model, Merton (1976), so that every change can be checked against an exact series formula.
 
+Code, notebooks and all results are available at \url{https://github.com/arvindersingh39/deep-learning-credit-risk}. Section~\ref{sec:results} summarizes the findings.
+
 %======================================================================
 \section{The study}
 
@@ -58,14 +60,14 @@ The study tests whether a realistic, process-based sampling distribution gives a
 \begin{enumerate}[label=\textbf{RQ\arabic*.}, leftmargin=*]
   \item \textbf{Where is the surrogate accurate?} How does pricing error, in basis points and in relative terms, vary across regimes of leverage, asset volatility, jump intensity, jump size, maturity and spread level?
   \item \textbf{Does sampling change where it is accurate?} At equal budget, how does realistic sampling redistribute that error compared with uniform sampling?
-  \item \textbf{Does surrogate error matter for calibration?} When spreads are simulated from known parameters and calibrated through the surrogate, how large is the parameter bias under each scheme, and in which regimes?
+  \item \textbf{Does surrogate error matter for calibration?} When spreads are simulated from known parameters and calibrated through the surrogate, how large is the parameter bias under each scheme, and in which regimes? (Specified in Experiment~B; not yet run.)
 \end{enumerate}
 
 \subsection{Hypotheses}
 \begin{enumerate}[label=\textbf{H\arabic*.}, leftmargin=*]
   \item Realistic sampling lowers relative error for investment-grade firms (low leverage, low asset volatility, small spreads) compared with uniform sampling.
   \item Realistic sampling raises error in the sparsely sampled tails of $B$ compared with uniform sampling; the uniform-on-$B$ test set measures the size of that cost.
-  \item Lower surrogate error in the realistic region translates into lower calibration bias there, most visibly in the split between diffusive volatility and jump risk.
+  \item Lower surrogate error in the realistic region translates into lower calibration bias there, most visibly in the split between diffusive volatility and jump risk. (To be tested in Experiment~B.)
 \end{enumerate}
 
 \subsection{Scope}
@@ -117,7 +119,7 @@ $P,\ Q$ & Physical and risk-neutral measures & Probability measures & $Q$ for pr
   \item \textbf{Bounded support.} $B$ is fixed first, from marginal quantiles of a pilot sample, and every sampling density is normalized on $B$: realistic draws are truncated to $B$ at every step of their chain. $B$ is also the calibration domain.
   \item \textbf{Invertible conditionals.} Given the hyperparameters $\eta$, every conditional distribution has a computable inverse CDF, so that Latin hypercube sampling can be applied to the joint vector $(\eta, \theta)$ through the Rosenblatt transform. The mixture over $\eta$ itself needs no inverse CDF.
   \item \textbf{Explicit dependence.} The joint density is written as a product of conditionals in a fixed order.
-  \item \textbf{Measured coverage.} The realistic density is small in the tails of $B$, so the error weight $q/p$ seen by the calibrator is not bounded there. Coverage is therefore measured rather than guaranteed: tail accuracy on a separate uniform test set, and a coverage score for every calibrated point.
+  \item \textbf{Measured coverage.} The realistic density is small in the tails of $B$, so the error weight $q/p$ seen by the calibrator is not bounded there. Coverage is therefore measured rather than guaranteed: tail accuracy on a separate uniform test set, and a coverage score for every evaluated point.
   \item \textbf{Well-spread, scheme-invariant inputs.} Network inputs have comparable scale and no heavy concentration in a small part of their range, and the map $\theta \mapsto x$ is the same for every sampling scheme.
   \item \textbf{Scale-free target.} The loss measures relative, not absolute, spread error.
   \item \textbf{Accurate labels.} Label error is well below the surrogate error being studied; labels come from an exact formula wherever one exists.
@@ -338,7 +340,13 @@ Squared error in log spreads is approximately squared relative error, so a 5\,bp
 \change
 \begin{itemize}[leftmargin=*]
   \item \textbf{Rates.} $r = q = 0$, as in the paper's own calibration. Leverage then equals $D/A_0$ at every maturity.
-  \item \textbf{Labels from the exact series.} Merton (1976) has an exact price: a Poisson-weighted sum of Black--Scholes puts. Every term is positive, so there is no cancellation for safe firms, and truncating the sum once the Poisson tail mass is below $10^{-16}$ gives machine precision in a few dozen terms. All training and test labels are computed this way:
+  \item \textbf{Labels by Fourier inversion, checked against an exact formula.} Labels follow the paper's characteristic-function route, with the two probabilities obtained directly by Gil-Pelaez inversion,
+  \begin{equation}
+  \Pi_2 = \frac12 + \frac1\pi\int_0^\infty \mathrm{Re}\Big[\frac{e^{-iu\ln D}\,\varphi_T(u)}{iu}\Big]du, \qquad
+  \Pi_1 = \frac12 + \frac1\pi\int_0^\infty \mathrm{Re}\Big[\frac{e^{-iu\ln D}\,\varphi_T(u-i)}{iu\,\varphi_T(-i)}\Big]du,
+  \end{equation}
+  and the put taken from the default-side probabilities, $\Put_0 = D e^{-rT}(1 - \Pi_2) - A_0 e^{-qT}(1 - \Pi_1)$, rather than by put--call parity. The integral is cut where the diffusion factor $e^{-\sigma_a^2u^2T/2}$ falls below $e^{-38}$ and evaluated by composite Gauss--Legendre quadrature whose number of nodes grows with the integrand's oscillation rate; a fixed grid aliases for very calm firms ($\sigma_a \approx 0.001$).
+  \item \textbf{Exact check.} Every label is compared with Merton's series, a Poisson-weighted sum of Black--Scholes puts in which every term is positive:
   \begin{equation}
   \Put_0 = \sum_{n=0}^{\infty} \frac{e^{-\lambda' T}(\lambda' T)^n}{n!}\, P_{BS}(A_0, D, T, r_n, \sigma_n),
   \end{equation}
@@ -347,11 +355,7 @@ Squared error in log spreads is approximately squared relative error, so a 5\,bp
   \sigma_n^2 = \sigma_a^2 + \frac{n\sigma_J^2}{T},\qquad
   r_n = r - \lambda k + \frac{n\ln(1+k)}{T}.
   \end{equation*}
-  \item \textbf{Fourier pricing as a cross-check.} The characteristic-function route of the paper (Carr--Madan FFT, grid of at least $2^{16}$ points) is implemented and validated against the series on a 10{,}000-point pilot set, with a maximum relative error of $10^{-4}$ on spreads of at least 1\,bp. It is not used for labels: Carr--Madan returns call prices, and recovering the put by parity subtracts two nearly equal numbers for safe firms. If the probabilities are inverted directly, the put is taken from the default-side probabilities,
-  \begin{equation}
-  \Put_0 = D e^{-rT}\,(1 - \Pi_2) - A_0 e^{-qT}\,(1 - \Pi_1),
-  \end{equation}
-  which still loses relative precision when $1 - \Pi_2$ is tiny.
+  On all 320{,}000 firms and five maturities the two agree to within $3 \times 10^{-6}$ relative error for every spread of at least 1\,bp (requirement: $10^{-4}$).
   \item \textbf{Recovery.} Endogenous recovery through the put (paper Eqs.~8--9) is the default, for consistency with the structural model. The fixed-LGD form of paper Eq.~2 is a variant.
 \end{itemize}
 \end{modification}
@@ -388,12 +392,14 @@ Asset volatility $\sigma_a$ & $<15\%$ \ $\cdot$\ 15--30\% \ $\cdot$\ $>30\%$ \\
 Jump intensity $\lambda$ (per year) & $<0.05$ \ $\cdot$\ 0.05--0.2 \ $\cdot$\ $>0.2$ \\
 Mean log jump $\mu_J$ & $>-0.1$ \ $\cdot$\ $-0.3$ to $-0.1$ \ $\cdot$\ $-0.6$ to $-0.3$ \ $\cdot$\ $<-0.6$ \\
 Jump-size volatility $\sigma_J$ & $<0.1$ \ $\cdot$\ 0.1--0.3 \ $\cdot$\ $>0.3$ \\
-5-year spread & $<100$\,bp \ $\cdot$\ 100--500\,bp \ $\cdot$\ 500--1{,}000\,bp \ $\cdot$\ $>1{,}000$\,bp \\
+5-year spread & $<1$\,bp \ $\cdot$\ 1--10 \ $\cdot$\ 10--100 \ $\cdot$\ 100--500 \ $\cdot$\ 500--1{,}000 \ $\cdot$\ $>1{,}000$\,bp \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-A coverage score accompanies every calibrated point: the distance, in the fixed input metric $x$ of M5, from the point to its 20th-nearest training sample, compared with the same distance on the test sets. The upper asset-volatility bin is $>30\%$ because the box $B$ ends near $\sigma_a = 0.53$.
+A coverage score accompanies every evaluated point: the distance, in the fixed input metric $x$ of M5, from the point to its 20th-nearest training sample. The upper asset-volatility bin is $>30\%$ because the box $B$ ends near $\sigma_a = 0.53$.
+
+\emph{Training domain.} The uniform test set reaches corners of $B$ that realistic sampling almost never visits. A uniform test point is called \emph{in domain} if its distance to the realistic training set is within the 99th percentile of the same distance for the realistic test set, and \emph{extrapolation} otherwise. The split is made once and applied identically to both samplings, and the two parts are reported separately, so that a few extrapolation failures cannot dominate the summary statistics.
 \end{modification}
 
 %======================================================================
@@ -418,21 +424,21 @@ Tail check & Implicit in uniform & Separate test set from $\U_B$, coverage score
 Input scaling & Min-max to $[-1,1]$ & logit / log, standardized with fixed moments of $\U_B$ & M5 \\
 Target & Standardized spread & Log spread, smooth floor 0.01\,bp, one scale for all maturities & M6 \\
 $r$, $q$ & Not reported & $r = q = 0$ & M7 \\
-Put & Put--call parity & Direct from $\Pi_1$, $\Pi_2$ & M7 \\
-Labels & FFT, precision not reported & Exact Merton series; FFT as a cross-check & M7 \\
+Put & Put--call parity & Default-side probabilities $1 - \Pi_1$, $1 - \Pi_2$ & M7 \\
+Labels & FFT, precision not reported & Gil-Pelaez inversion, adaptive quadrature, every label checked against the exact series & M7 \\
 Recovery & Not stated & Endogenous (put-based) & M7 \\
 Activation & ReLU & SiLU & M8 \\
 Architecture & $2\times100$ & $2\times100$, plus $3\times100$ variant & M8 \\
 Accuracy metric & $R^2$ per maturity & bp and relative error ($f \ge 1$\,bp) by regime incl.\ jump size, two test sets & M9 \\
-Calibration & None for Merton (1976) & Parameter-recovery experiment & Sec.~\ref{sec:protocol} \\
+Calibration & None for Merton (1976) & Parameter-recovery experiment (specified, future work) & Sec.~\ref{sec:protocol} \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 %======================================================================
-\section{Experimental and calibration protocol}\label{sec:protocol}
+\section{Experimental protocol}\label{sec:protocol}
 
-Two experiments answer the research questions: an accuracy comparison of uniform and realistic sampling at equal budget, and a parameter-recovery test that calibrates simulated spread panels through each surrogate and through the exact pricer.
+Two experiments answer the research questions: an accuracy comparison of uniform and realistic sampling at equal budget (Experiment~A, carried out; results in Section~\ref{sec:results}), and a parameter-recovery test that calibrates simulated spread panels through each surrogate and through the exact pricer (Experiment~B, specified here as the next step).
 
 \subsection{Experiment A: surrogate accuracy by regime}
 
@@ -449,7 +455,10 @@ Sampling 2 & $\preal$ on $B$ & Realistic sampling (proposed) \\
 
 $B_0' = [0.01, L_{\max}] \times [0.001, 2] \times [0.001, 1] \times [-2, -\varepsilon_\mu] \times [0.001, 1]$ is the paper's box with leverage extended to $L_{\max}$, so that Sampling~1 covers the same leverage range as Sampling~2, and with $\mu_J$ kept away from 0 so that $\ln(-\mu_J)$ is finite. Both use $N = 50{,}000$, the same network and training settings (M5--M8), and three random seeds, so the comparison isolates the effect of sampling. Results are the M9 error tables on both test sets. H1 and H2 are judged on the relative error in the investment-grade bins and in the tail bins.
 
-\subsection{Experiment B: parameter recovery}
+\subsection{Experiment B: parameter recovery (future work)}
+
+This experiment is specified but has not yet been run; it is the natural next step and the counterpart of the paper's calibration to CDS data.
+
 
 \paragraph{Simulated data.} $K = 250$ true parameter vectors: 200 drawn from $\preal$, stratified across the M9 regimes, and 50 drawn from the tails of $\U_B$. For each, a weekly panel of 600 weeks is simulated with a leverage path that follows an AR(1) in $\ell_t = \mathrm{logit}(L_t/L_{\max})$, reflected at the bounds of $g(B)$ so that every $L_t$ stays in $B$:
 \begin{equation}
@@ -490,36 +499,55 @@ where $B_\Theta \subset \R^4$ is the projection of $B$ onto the four static para
 
 \paragraph{Metrics.} Bias and RMSE of each parameter in the transformed coordinates $g(\theta)$, by regime; coverage of the nominal 95\% confidence intervals from the sandwich standard errors; share of fits ending on a bound of $B_\Theta$ (within $10^{-6}$ in $g$-coordinates); share flagged by the re-price check; the same statistics for the exact pricer as the reference. H3 is judged on the gap to the exact-pricer reference.
 
-\subsection{Open decisions}
-\begin{itemize}[label=$\square$, leftmargin=*]
-  \item Calibration setting: panel with observed leverage (proposed) or per-date fits.
-  \item Ranges of the hyperparameters $\eta$, compiled from published $Q$-measure estimates and de-levered equity volatilities.
-  \item Recovery convention: endogenous (proposed) or fixed LGD of 55\%.
-  \item Pricing-noise level $\sigma_\varepsilon$ for the simulated panels: 0.05 proposed.
-  \item AR(1) leverage parameters: $\phi = 0.98$, $s_\nu = 0.05$ proposed.
-  \item[$\boxtimes$] Jump-size link: decided, $\delta = 0$ ($\mu_J$ independent of $\lambda$); $\delta > 0$ only as a sensitivity check.
-  \item[$\boxtimes$] Leverage range: decided, $L \in (0, L_{\max})$ with $L_{\max} = 1.5$.
-  \item[$\boxtimes$] Labels: decided, exact Merton series; Fourier pricing as cross-check only.
+\subsection{Settings and open questions}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Fixed:} $\mu_J$ independent of $\lambda$ (a power-law link $\mu_J \propto -\lambda^{-\delta}$ reflects weak identification in option-implied fits rather than firm economics, and diverges as $\lambda \to 0$); leverage $L \in (0, L_{\max})$ with $L_{\max} = 1.5$; labels by Fourier inversion, validated against the exact series; endogenous recovery.
+  \item \textbf{Open:} the ranges of the hyperparameters $\eta$, which are illustrative and should be fitted to published $Q$-measure estimates and de-levered equity volatilities; the calibration setting of Experiment~B (panel with observed leverage, as proposed, or per-date fits), its noise level $\sigma_\varepsilon = 0.05$ and AR(1) leverage parameters $\phi = 0.98$, $s_\nu = 0.05$.
+\end{itemize}
+
+%======================================================================
+\section{Results of Experiment A}\label{sec:results}
+
+Two $2\times100$ networks, identical except for their training sampling, are evaluated on 10{,}000 realistic test firms and on a uniform stress test over all of $B$, split into an in-domain and an extrapolation part (M9). Figures are means over three training seeds; relative errors are for spreads of at least 1\,bp.
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}L r r@{}}
+\toprule
+ & Sampling 1 (uniform) & Sampling 2 (realistic) \\
+\midrule
+Realistic firms: median relative error & 2.72\% & \textbf{0.82\%} \\
+Realistic firms: 95th-percentile relative error & 18.2\% & \textbf{4.9\%} \\
+Realistic firms: share of spreads within 5\% of exact & 69\% & \textbf{95\%} \\
+Realistic firms: $R^2$ on log spreads & 0.9964 & \textbf{0.9997} \\
+Uniform, in domain: median / 95th percentile & 3.5\% / 28\% & \textbf{2.4\% / 13\%} \\
+Uniform, extrapolation: median relative error & \textbf{6\%} & 50\% \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{H1 is supported.} On realistic firms the realistic-sampling network is closer to the exact spread for 80\% of spreads and is more accurate in every leverage, volatility and jump regime except leverage above 1, where the two are level; the gain is largest for spreads below 100\,bp, where uniform sampling places almost no training points.
+  \item \textbf{H2 is supported.} For the most distressed firms (5-year spreads above 500\,bp) the two networks are level or uniform sampling is slightly better, and in the extrapolation zone, mostly firms near the edges of $B$ such as leverage close to $L_{\max}$, uniform sampling is far more accurate.
+  \item \textbf{Error follows training density.} For both networks, relative error rises steadily with the distance from a test point to its training data; realistic sampling wins on real firms by placing its data where they are.
+  \item \textbf{A single $R^2$ is not enough.} On raw spreads both networks reach $R^2$ between 0.98 and 0.9995 per maturity; at 1 year the uniform-sampling network has the slightly higher $R^2$ while its 95th-percentile relative error is more than twice as large (23.8\% against 10.4\%).
+  \item \textbf{Robustness.} A $3\times100$ network roughly halves every error for both samplings without changing the ranking; differences between seeds are small next to the gap between samplings.
 \end{itemize}
 
 %======================================================================
 \section*{References}
 \addcontentsline{toc}{section}{References}
 
-\noindent\small The first entry is the paper this study modifies; the rest are cited from memory and have not been checked against their sources.
-
+\noindent\small
 \begin{itemize}[label={}, leftmargin=1.5em, itemindent=-1.5em]
   \item Manzo, G., and X. Qiao. 2021. ``Deep Learning Credit Risk Modeling.'' \emph{The Journal of Fixed Income}, Fall 2021, 101--127.
   \item Carr, P., and D. Madan. 1999. ``Option Valuation Using the Fast Fourier Transform.'' \emph{Journal of Computational Finance} 2 (4): 61--73.
   \item Cox, J.~C., J.~E. Ingersoll, and S.~A. Ross. 1985. ``A Theory of the Term Structure of Interest Rates.'' \emph{Econometrica} 53 (2): 385--407.
-  \item Du, D., R. Elkamhi, and J. Ericsson. 2019. ``Time-Varying Asset Volatility and the Credit Spread Puzzle.'' \emph{The Journal of Finance} 74 (4): 1841--1885.
-  \item Horvath, B., A. Muguruza, and M. Tomas. 2019. ``Deep Learning Volatility.'' SSRN 3322085.
-  \item Huang, J.-Z., Z. Shi, and H. Zhou. 2020. ``Specification Analysis of Structural Credit Risk Models.'' \emph{Review of Finance} 24 (1): 45--98.
-  \item Iman, R.~L., and W.~J. Conover. 1982. ``A Distribution-Free Approach to Inducing Rank Correlation Among Input Variables.'' \emph{Communications in Statistics -- Simulation and Computation} 11 (3): 311--334.
-  \item Liu, S., C.~W. Oosterlee, and S.~M. Bohte. 2019. ``Pricing Options and Computing Implied Volatilities Using Neural Networks.'' \emph{Risks} 7 (1): 16.
+  \item Gil-Pelaez, J. 1951. ``Note on the Inversion Theorem.'' \emph{Biometrika} 38 (3--4): 481--482.
   \item McKay, M.~D., R.~J. Beckman, and W.~J. Conover. 1979. ``A Comparison of Three Methods for Selecting Values of Input Variables in the Analysis of Output from a Computer Code.'' \emph{Technometrics} 21 (2): 239--245.
   \item Merton, R.~C. 1974. ``On the Pricing of Corporate Debt: The Risk Structure of Interest Rates.'' \emph{The Journal of Finance} 29 (2): 449--470.
-  \item Merton, R.~C. 1976. ``Option Pricing When Underlying Stock Returns Are Discontinuous.'' \emph{Journal of Financial Economics} 3: 125--144.
+  \item Merton, R.~C. 1976. ``Option Pricing When Underlying Stock Returns Are Discontinuous.'' \emph{Journal of Financial Economics} 3 (1--2): 125--144.
+  \item Newey, W.~K., and K.~D. West. 1987. ``A Simple, Positive Semi-Definite, Heteroskedasticity and Autocorrelation Consistent Covariance Matrix.'' \emph{Econometrica} 55 (3): 703--708.
   \item Rosenblatt, M. 1952. ``Remarks on a Multivariate Transformation.'' \emph{The Annals of Mathematical Statistics} 23 (3): 470--472.
 \end{itemize}
 

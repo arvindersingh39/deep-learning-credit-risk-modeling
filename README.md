@@ -54,7 +54,7 @@ Test firms are never seen in training. *Realistic* firms come from the realistic
 | Uniform stress test, in domain: median / 95th percentile | 3.5% / 28% | **2.4% / 13%** |
 | Uniform stress test, extrapolation: median | **6%** | 50% |
 
-- **Realistic sampling wins where it matters.** It is closer to the exact spread for 80% of realistic spreads, and better in every leverage, volatility and jump regime. The gain is largest for safe firms (spreads below 100 bp), where uniform sampling has almost no data.
+- **Realistic sampling wins where it matters.** It is closer to the exact spread for 80% of realistic spreads, and better in every leverage, volatility and jump regime except leverage above 1, where the two are level. The gain is largest for safe firms (spreads below 100 bp), where uniform sampling has almost no data.
 - **The trade-off is honest.** For the most distressed firms (spreads above 500 bp) and in the extreme corners of the parameter box, the paper's sampling is as good or better, because that is where it spent its budget.
 - **$R^2$ hides the difference.** Both networks reach $R^2$ of 0.98–0.9995 on raw spreads; at the 1-year maturity the paper's sampling even has the *higher* $R^2$ while its 95th-percentile error is more than twice as large. A single $R^2$, the paper's headline metric, would not have revealed the gap.
 - **Accuracy follows training density.** For both networks, error rises steadily with the distance between a test firm and its nearest training firms; realistic sampling wins by putting its data where real firms are.
