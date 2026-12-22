@@ -75,7 +75,7 @@ def save_model(model, name, extra=None):
 
 
 def load_model(name):
-    ckpt = torch.load(ROOT_MODELS / f"{name}.pt", weights_only=False)
+    ckpt = torch.load(ROOT_MODELS / f"{name}.pt", weights_only=True)
     model = Surrogate(ckpt["hidden"])
     model.load_state_dict(ckpt["state"])
     model.eval()
